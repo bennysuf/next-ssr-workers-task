@@ -1,152 +1,369 @@
-import Image from "next/image";
-export const dynamic = "force-dynamic";
-import { getCloudflareContext } from "@opennextjs/cloudflare";
+"use client";
 
-export default async function Home() {
-  const { env, cf } = getCloudflareContext();
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Progress } from "@/components/ui/progress";
+import {
+	Select,
+	SelectContent,
+	SelectItem,
+	SelectTrigger,
+	SelectValue,
+} from "@/components/ui/select";
+import {
+	Card,
+	CardContent,
+	CardHeader,
+	CardTitle
+} from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import {
+	FileUp,
+	Cpu,
+	Sparkles,
+	AlertCircle,
+	CheckCircle2,
+} from "lucide-react";
+import { AI_MODELS, DEFAULT_MODEL } from "@/lib/models";
 
-  console.log(cf);
+// Structured extraction returned by /api/ai — mirrors the `statements` columns.
+type Extraction = {
+	bank_name: string | null;
+	statement_period_start: string | null;
+	statement_period_end: string | null;
+	total_deposits: string | null;
+	total_withdrawals: string | null;
+	ending_balance: string | null;
+	account_holder: string | null;
+};
 
-  let data = null;
-  let error = null;
+// Field order + human labels for rendering the result card.
+const RESULT_FIELDS: { key: keyof Extraction; label: string }[] = [
+	{ key: "bank_name", label: "Bank" },
+	{ key: "account_holder", label: "Account holder" },
+	{ key: "statement_period_start", label: "Period start" },
+	{ key: "statement_period_end", label: "Period end" },
+	{ key: "total_deposits", label: "Total deposits" },
+	{ key: "total_withdrawals", label: "Total withdrawals" },
+	{ key: "ending_balance", label: "Ending balance" },
+];
 
-  try {
-    // Get the request headers
-    const { headers } = await import("next/headers");
-    const headersList = await headers();
-    const ip = headersList.get("CF-Connecting-IP") || "1.1.1.1";
+type ApiResponse = {
+	result?: Extraction;
+	error?: string;
+	needsVision?: boolean;
+	mode?: "text" | "vision";
+	cached?: boolean;
+	processedAt?: string;
+};
 
-    const res = await fetch(`https://ipinfo.io/${ip}/json`, {
-      cache: "no-store",
-    });
+// Renders a stored timestamp (D1 "YYYY-MM-DD HH:MM:SS" or ISO) as a localized
+// medium date + short time.
+function formatProcessedAt(raw: string): string {
+	// D1's form is zone-less, so parse both as UTC (append Z when no zone present).
+	const hasZone = /[zZ]|[+-]\d\d:?\d\d$/.test(raw);
+	const isoish = raw.includes("T") ? raw : raw.replace(" ", "T");
+	const date = new Date(hasZone ? isoish : `${isoish}Z`);
 
-    if (!res.ok) {
-      throw new Error(`HTTP error! status: ${res.status}`);
-    }
+	if (Number.isNaN(date.getTime())) {
+		return raw;
+	}
 
-    data = await res.json();
-  } catch (err) {
-    error = err instanceof Error ? err.message : "Unknown error";
-    data = { error: "Failed to fetch IP data" };
-  }
-  return (
-    <div className="grid grid-rows-[20px_1fr_20px] items-center justify-items-center min-h-screen p-8 pb-20 gap-16 sm:p-20 font-[family-name:var(--font-geist-sans)]">
-      <main className="flex flex-col gap-[32px] row-start-2 items-center sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={180}
-          height={38}
-          priority
-        />
-        <ol className="list-inside list-decimal text-sm/6 text-center sm:text-left font-[family-name:var(--font-geist-mono)]">
-          <li className="mb-2 tracking-[-.01em]">
-            Get started by editing{" "}
-            <code className="bg-black/[.05] dark:bg-white/[.06] px-1 py-0.5 rounded font-[family-name:var(--font-geist-mono)] font-semibold">
-              src/app/page.tsx
-            </code>
-            .
-          </li>
-          <li className="tracking-[-.01em]">
-            Save and see your changes instantly.
-          </li>
-        </ol>
+	return date.toLocaleString(undefined, {
+		dateStyle: "medium",
+		timeStyle: "short",
+	});
+}
 
-        <div className="w-full max-w-2xl">
-          <h2 className="text-xl font-semibold mb-4 text-gray-900 dark:text-white">
-            Server-Side Data (IP Geolocation)
-          </h2>
-          <div className="bg-gray-100 dark:bg-gray-800 rounded-lg p-4 overflow-auto">
-            <pre className="text-sm text-gray-800 dark:text-gray-200 whitespace-pre-wrap">
-              {JSON.stringify(data, null, 2)}
-            </pre>
-          </div>
-          <div className="bg-gray-100 dark:bg-gray-800 rounded-lg p-4 mt-4 overflow-auto">
-            <pre className="text-sm text-gray-800 dark:text-gray-200 whitespace-pre-wrap">
-              {JSON.stringify({ isEUCountry: cf?.isEUCountry }, null, 2)}
-            </pre>
-          </div>
-          {error && (
-            <p className="text-red-600 dark:text-red-400 text-sm mt-2">
-              Error: {error}
-            </p>
-          )}
-        </div>
+async function requestExtraction(fields: {
+	file: File;
+	model: string;
+	image?: Blob;
+}): Promise<{ ok: boolean; status: number; data: ApiResponse | null }> {
+	const formData = new FormData();
+	formData.append("file", fields.file);
+	formData.append("model", fields.model);
+	if (fields.image) {
+		formData.append("image", fields.image, "page.png");
+	}
 
-        <div className="flex gap-4 items-center flex-col sm:flex-row">
-          <a
-            className="rounded-full border border-solid border-transparent transition-colors flex items-center justify-center bg-foreground text-background gap-2 hover:bg-[#383838] dark:hover:bg-[#ccc] font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 sm:w-auto"
-            href="https://zalmanlew.com"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={20}
-              height={20}
-            />
-            {env.SAMPLE}
-          </a>
-          <a
-            className="rounded-full border border-solid border-black/[.08] dark:border-white/[.145] transition-colors flex items-center justify-center hover:bg-[#f2f2f2] dark:hover:bg-[#1a1a1a] hover:border-transparent font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 w-full sm:w-auto md:w-[158px]"
-            href={env.GITHUB_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            GitHub
-          </a>
-        </div>
-      </main>
-      <footer className="row-start-3 flex gap-[24px] flex-wrap items-center justify-center">
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/file.svg"
-            alt="File icon"
-            width={16}
-            height={16}
-          />
-          Learn
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/window.svg"
-            alt="Window icon"
-            width={16}
-            height={16}
-          />
-          Examples
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/globe.svg"
-            alt="Globe icon"
-            width={16}
-            height={16}
-          />
-          Go to nextjs.org →
-        </a>
-      </footer>
-    </div>
-  );
+	const res = await fetch("/api/ai", { method: "POST", body: formData });
+	// An error response may not be JSON in our shape — fall back to null.
+	const data = (await res.json().catch(() => null)) as ApiResponse | null;
+	return { ok: res.ok, status: res.status, data };
+}
+
+async function renderFirstPageToPng(file: File): Promise<Blob> {
+	// Lazy import keeps pdfjs out of the initial bundle; most PDFs never reach here.
+	const pdfjs = await import("pdfjs-dist");
+	pdfjs.GlobalWorkerOptions.workerSrc = new URL(
+		"pdfjs-dist/build/pdf.worker.min.mjs",
+		import.meta.url
+	).toString();
+
+	const data = new Uint8Array(await file.arrayBuffer());
+	const pdf = await pdfjs.getDocument({ data }).promise;
+	const page = await pdf.getPage(1);
+
+	// Render at 2x so small print stays legible to the vision model.
+	const viewport = page.getViewport({ scale: 2 });
+	// canvas isn't available in the Worker runtime, so rasterize client-side here.
+	const canvas = document.createElement("canvas");
+	canvas.width = viewport.width;
+	canvas.height = viewport.height;
+
+	const context = canvas.getContext("2d");
+	if (!context) {
+		throw new Error("Could not get a 2D canvas context.");
+	}
+
+	await page.render({ canvas, canvasContext: context, viewport }).promise;
+
+	return await new Promise<Blob>((resolve, reject) => {
+		canvas.toBlob(
+			(blob) =>
+				blob
+					? resolve(blob)
+					: reject(new Error("Rendering the page failed.")),
+			"image/png"
+		);
+	});
+}
+
+
+export default function Home() {
+
+	const [file, setFile] = useState<File | null>(null);
+	const [model, setModel] = useState<string>(DEFAULT_MODEL);
+	const [result, setResult] = useState<Extraction | null>(null);
+	const [cached, setCached] = useState(false);
+	const [processedAt, setProcessedAt] = useState<string | null>(null);
+	const [error, setError] = useState("");
+	const [status, setStatus] = useState("");
+	const [loading, setLoading] = useState(false);
+
+
+	async function submit() {
+
+		if (!file) {
+			return;
+		}
+
+		setLoading(true);
+		setResult(null);
+		setCached(false);
+		setProcessedAt(null);
+		setError("");
+
+		// Human label for the chosen model, for the status line.
+		const modelLabel =
+			AI_MODELS.find((option) => option.id === model)?.label ?? model;
+
+		try {
+			// Phase 1: text path — fast and accurate for digital PDFs.
+			setStatus(`Extracting the statement text and reading it with ${modelLabel}…`);
+			const textAttempt = await requestExtraction({ file, model });
+			if (textAttempt.ok && textAttempt.data?.result) {
+				setResult(textAttempt.data.result);
+				setCached(Boolean(textAttempt.data.cached));
+				setProcessedAt(textAttempt.data.processedAt ?? null);
+				return;
+			}
+
+			// Phase 2: the PDF has no text layer, so render the page here and
+			// let the vision model read the image instead.
+			const isScannedPdf =
+				textAttempt.status === 422 &&
+				Boolean(textAttempt.data?.needsVision);
+			if (isScannedPdf) {
+				// Phase 2a: rasterize the first page in the browser.
+				setStatus("No text layer found — rendering the page as an image…");
+				const image = await renderFirstPageToPng(file);
+
+				// Phase 2b: hand the rendered image to the vision model.
+				setStatus("Reading the scanned image with the vision model…");
+				const visionAttempt = await requestExtraction({ file, model, image });
+
+				if (visionAttempt.ok && visionAttempt.data?.result) {
+					setResult(visionAttempt.data.result);
+					setCached(Boolean(visionAttempt.data.cached));
+					setProcessedAt(visionAttempt.data.processedAt ?? null);
+				} else {
+					setError(
+						visionAttempt.data?.error ?? "Something went wrong."
+					);
+				}
+				return;
+			}
+
+			setError(textAttempt.data?.error ?? "Something went wrong.");
+		} catch {
+			// fetch rejected, or rendering the scanned page failed.
+			setError("Could not process that PDF. Please try again.");
+		} finally {
+			// Always clear the in-flight state so the button can't wedge on
+			// "Processing..." when something above throws.
+			setLoading(false);
+			setStatus("");
+		}
+	}
+
+
+	return (
+		<main className="mx-auto max-w-3xl px-6 py-12 space-y-8">
+
+			<header className="space-y-3 text-center">
+				<Badge
+					variant="secondary"
+					className="gap-1.5 rounded-full px-3 py-1 text-accent-foreground"
+				>
+					<Sparkles className="size-3.5" />
+					Powered by Workers AI
+				</Badge>
+
+				<h1 className="bg-gradient-to-br from-foreground via-foreground to-primary bg-clip-text text-4xl font-bold tracking-tight text-transparent sm:text-5xl">
+					Bank Statement Parser
+				</h1>
+
+				<p className="mx-auto max-w-md text-balance text-muted-foreground">
+					Upload a statement PDF and let AI pull out the bank, balances,
+					and account details in seconds.
+				</p>
+			</header>
+
+
+			<Card className="border-border/60 shadow-xl shadow-primary/5">
+				<CardContent className="space-y-6 pt-6">
+
+					<div className="space-y-2">
+						<label className="flex items-center gap-2 text-sm font-medium">
+							<FileUp className="size-4 text-primary" />
+							Statement PDF
+						</label>
+
+						<Input
+							type="file"
+							accept="application/pdf"
+							onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+							className="cursor-pointer file:cursor-pointer file:font-medium file:text-primary"
+						/>
+					</div>
+
+
+					<div className="space-y-2">
+						<label className="flex items-center gap-2 text-sm font-medium">
+							<Cpu className="size-4 text-primary" />
+							Model
+						</label>
+
+						<Select
+							value={model}
+							onValueChange={(value) => setModel(value ?? DEFAULT_MODEL)}
+						>
+							<SelectTrigger className="w-full">
+								<SelectValue placeholder="Choose a model" />
+							</SelectTrigger>
+
+							<SelectContent>
+								{AI_MODELS.map((option) => (
+									<SelectItem
+										key={option.id}
+										value={option.id}
+									>
+										{option.label}
+									</SelectItem>
+								))}
+							</SelectContent>
+						</Select>
+					</div>
+
+
+					<Button
+						onClick={submit}
+						disabled={loading || !file}
+						size="lg"
+						className="w-full gap-2 bg-gradient-to-br from-primary to-accent-foreground text-base font-semibold shadow-lg shadow-primary/25 transition-transform hover:scale-[1.01] active:scale-100"
+					>
+						{loading ? (
+							"Processing…"
+						) : (
+							<>
+								<Sparkles className="size-4" />
+								Parse statement
+							</>
+						)}
+					</Button>
+
+
+					{loading && (
+						<div className="space-y-2">
+							<Progress value={null} className="w-full" />
+
+							<div className="flex items-center gap-2 text-sm text-muted-foreground">
+								<span
+									className="size-4 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent"
+									aria-hidden="true"
+								/>
+								<span aria-live="polite">
+									{status || "Working…"}
+								</span>
+							</div>
+						</div>
+					)}
+
+
+					{error && (
+						<p className="flex items-center gap-2 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
+							<AlertCircle className="size-4 shrink-0" />
+							{error}
+						</p>
+					)}
+
+				</CardContent>
+			</Card>
+
+
+			{result && (
+				<Card className="border-border/60 shadow-xl shadow-primary/5">
+					<CardHeader>
+						<CardTitle className="flex items-center gap-2">
+							<CheckCircle2 className="size-5 text-primary" />
+							Result
+							{cached && (
+								<Badge variant="secondary">Cached</Badge>
+							)}
+						</CardTitle>
+
+						{processedAt && (
+							<p className="text-sm text-muted-foreground">
+								{cached
+									? `Cached from ${formatProcessedAt(processedAt)}`
+									: `Processed ${formatProcessedAt(processedAt)}`}
+							</p>
+						)}
+					</CardHeader>
+
+					<CardContent>
+						<dl className="grid gap-px overflow-hidden rounded-xl border border-border/60 bg-border/60 sm:grid-cols-2">
+							{RESULT_FIELDS.map(({ key, label }) => (
+								<div
+									key={key}
+									className="flex flex-col gap-1 bg-card p-4"
+								>
+									<dt className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+										{label}
+									</dt>
+									<dd className="font-medium">
+										{result[key] ?? "—"}
+									</dd>
+								</div>
+							))}
+						</dl>
+					</CardContent>
+				</Card>
+			)}
+
+		</main>
+	);
 }
