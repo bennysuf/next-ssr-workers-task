@@ -17,5 +17,16 @@
 	"vars": {
 		"SAMPLE": "Zalman Lew",
 		"GITHUB_URL": "https://github.com/zalmanlew/next-ssr-workers"
-	}
+	},
+	"ai": {
+		"binding": "AI"
+	},
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "ai-results",
+			"database_id": "a8984796-e188-4ef7-bdc6-efe774e6f9b0",
+			"remote": true
+		}
+	]
 }

@@ -9,6 +9,8 @@ declare namespace Cloudflare {
 		SAMPLE: "Zalman Lew";
 		GITHUB_URL: "https://github.com/zalmanlew/next-ssr-workers";
 		NEXTJS_ENV: string;
+		DB: D1Database;
+		AI: Ai;
 		ASSETS: Fetcher;
 	}
 }
