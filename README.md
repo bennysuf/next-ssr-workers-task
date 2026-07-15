@@ -1,6 +1,6 @@
 ## Getting Started
 
-Live preview: https://next-ssr.zalmanlew.workers.dev/
+Live preview: https://next-ssr.next-ssr-benny.workers.dev/
 
 Create a `.dev.vars` file
 ```
